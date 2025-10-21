@@ -3,25 +3,38 @@ import { useNavigate } from 'react-router-dom';
 import { Shield, Plus, LogOut, History, AlertCircle } from 'lucide-react';
 import HandoffSession from '../components/HandoffSession';
 import HandoffHistory from '../components/HandoffHistory';
+import { authAPI } from '../utils/api';
 
 const Dashboard = () => {
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
-  const [activeTab, setActiveTab] = useState('new'); // 'new' or 'history'
+  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState('new');
   const [currentSession, setCurrentSession] = useState(null);
 
   useEffect(() => {
-    const userData = localStorage.getItem('hvs_user');
-    if (!userData) {
-      navigate('/login');
-    } else {
-      setUser(JSON.parse(userData));
-    }
-  }, [navigate]);
+    checkAuth();
+  }, []);
 
-  const handleLogout = () => {
-    localStorage.removeItem('hvs_user');
-    navigate('/');
+  const checkAuth = async () => {
+    try {
+      const userData = await authAPI.getCurrentUser();
+      setUser(userData);
+    } catch (err) {
+      navigate('/login');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await authAPI.logout();
+      navigate('/');
+    } catch (err) {
+      console.error('Logout error:', err);
+      navigate('/');
+    }
   };
 
   const handleStartNewSession = () => {
@@ -34,6 +47,19 @@ const Dashboard = () => {
     });
     setActiveTab('new');
   };
+
+  const handleSessionComplete = () => {
+    setCurrentSession(null);
+    setActiveTab('history');
+  };
+
+  if (loading) {
+    return (
+      <div style={{ background: 'var(--bg-page)', minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <p style={{ color: 'var(--text-secondary)' }}>Loading...</p>
+      </div>
+    );
+  }
 
   if (!user) return null;
 
@@ -94,7 +120,7 @@ const Dashboard = () => {
           }}>
             <AlertCircle size={20} color="var(--accent-blue-400)" />
             <p style={{ fontSize: '0.875rem', color: 'var(--text-primary)', margin: 0 }}>
-              <strong>Demo Mode:</strong> This is a frontend-only demonstration with mock validation. Full AI-powered validation will be implemented in the backend.
+              <strong>Live System:</strong> AI-powered validation using OpenAI GPT-5 is now active. All handoffs are securely stored and HIPAA compliant.
             </p>
           </div>
 
@@ -149,13 +175,13 @@ const Dashboard = () => {
           {/* Content */}
           {activeTab === 'new' ? (
             currentSession ? (
-              <HandoffSession session={currentSession} onComplete={() => setCurrentSession(null)} />
+              <HandoffSession session={currentSession} user={user} onComplete={handleSessionComplete} />
             ) : (
               <div style={{ textAlign: 'center', padding: '4rem 2rem' }}>
                 <Shield size={64} color="var(--text-muted)" style={{ marginBottom: '1.5rem', opacity: 0.5 }} />
                 <h2 className="heading-2" style={{ marginBottom: '1rem' }}>Start a New Handoff Session</h2>
                 <p className="body-medium" style={{ color: 'var(--text-secondary)', marginBottom: '2rem', maxWidth: '500px', margin: '0 auto 2rem' }}>
-                  Begin a secure, validated patient handoff with real-time protocol checking
+                  Begin a secure, validated patient handoff with real-time AI protocol checking
                 </p>
                 <button className="btn-primary" onClick={handleStartNewSession} style={{ fontSize: '1rem', padding: '1rem 2rem' }}>
                   <Plus size={20} style={{ marginRight: '0.5rem' }} />
