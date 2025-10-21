@@ -1,20 +1,71 @@
-import React from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Shield, ArrowLeft } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { Shield, ArrowLeft, Loader2 } from 'lucide-react';
+import { authAPI } from '../utils/api';
+
+const EMERGENT_AUTH_URL = 'https://auth.emergentagent.com';
 
 const Login = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    // Check if we have a session_id in the URL fragment
+    const hash = location.hash;
+    if (hash && hash.includes('session_id=')) {
+      const sessionId = hash.split('session_id=')[1].split('&')[0];
+      processSession(sessionId);
+    } else {
+      // Check if already authenticated
+      checkExistingSession();
+    }
+  }, [location]);
+
+  const checkExistingSession = async () => {
+    try {
+      const user = await authAPI.getCurrentUser();
+      if (user) {
+        navigate('/dashboard');
+      }
+    } catch (err) {
+      // Not authenticated, stay on login page
+    }
+  };
+
+  const processSession = async (sessionId) => {
+    setLoading(true);
+    setError('');
+    try {
+      await authAPI.processSession(sessionId);
+      // Clean URL
+      window.history.replaceState({}, document.title, '/login');
+      // Navigate to dashboard
+      navigate('/dashboard');
+    } catch (err) {
+      setError('Authentication failed. Please try again.');
+      console.error('Auth error:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleGoogleLogin = () => {
-    // Mock login - will implement real OAuth later
-    localStorage.setItem('hvs_user', JSON.stringify({
-      id: 'user-001',
-      name: 'Dr. Sarah Johnson',
-      email: 'sarah.johnson@hospital.com',
-      role: 'Registered Nurse'
-    }));
-    navigate('/dashboard');
+    const redirectUrl = `${window.location.origin}/login`;
+    window.location.href = `${EMERGENT_AUTH_URL}/?redirect=${encodeURIComponent(redirectUrl)}`;
   };
+
+  if (loading) {
+    return (
+      <div style={{ background: 'var(--bg-page)', minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ textAlign: 'center' }}>
+          <Loader2 size={48} color="var(--text-primary)" style={{ animation: 'spin 1s linear infinite' }} />
+          <p style={{ marginTop: '1rem', color: 'var(--text-secondary)' }}>Authenticating...</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{ background: 'var(--bg-page)', minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2rem' }}>
@@ -49,6 +100,19 @@ const Login = () => {
             Secure access for healthcare professionals
           </p>
 
+          {error && (
+            <div style={{ 
+              background: 'var(--accent-pink-200)', 
+              padding: '1rem', 
+              borderRadius: '0.5rem', 
+              marginBottom: '1.5rem',
+              fontSize: '0.875rem',
+              color: '#dc2626'
+            }}>
+              {error}
+            </div>
+          )}
+
           <button 
             className="btn-primary" 
             onClick={handleGoogleLogin}
@@ -80,3 +144,13 @@ const Login = () => {
 };
 
 export default Login;
+
+// Add CSS for loader animation
+const style = document.createElement('style');
+style.textContent = `
+  @keyframes spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+`;
+document.head.appendChild(style);
