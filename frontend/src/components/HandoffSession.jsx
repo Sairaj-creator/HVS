@@ -1,18 +1,21 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { CheckCircle2, AlertCircle, Clock, Save } from 'lucide-react';
-import { sbarChecklist, validateHandoffText, sampleHandoffText } from '../mock';
-import { useToast } from '../hooks/use-toast';
+import { sbarChecklist, sampleHandoffText } from '../mock';
+import { handoffAPI } from '../utils/api';
+import { toast } from 'sonner';
 
-const HandoffSession = ({ session, onComplete }) => {
-  const { toast } = useToast();
+const HandoffSession = ({ session, user, onComplete }) => {
   const [handoffText, setHandoffText] = useState('');
   const [validation, setValidation] = useState({
-    checkedItems: [],
-    missingItems: [],
+    checked_items: [],
+    missing_items: [],
     completeness: 0,
-    isComplete: false
+    is_complete: false,
+    ai_analysis: ''
   });
   const [elapsedTime, setElapsedTime] = useState(0);
+  const [isValidating, setIsValidating] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   // Timer
   useEffect(() => {
@@ -22,13 +25,37 @@ const HandoffSession = ({ session, onComplete }) => {
     return () => clearInterval(timer);
   }, []);
 
-  // Real-time validation
+  // Debounced validation
+  const validateWithAPI = useCallback(
+    debounce(async (text) => {
+      if (!text.trim()) {
+        setValidation({
+          checked_items: [],
+          missing_items: [],
+          completeness: 0,
+          is_complete: false,
+          ai_analysis: ''
+        });
+        return;
+      }
+
+      setIsValidating(true);
+      try {
+        const result = await handoffAPI.validate(text);
+        setValidation(result);
+      } catch (err) {
+        console.error('Validation error:', err);
+        toast.error('Validation failed. Please try again.');
+      } finally {
+        setIsValidating(false);
+      }
+    }, 1500),
+    []
+  );
+
   useEffect(() => {
-    if (handoffText.trim()) {
-      const result = validateHandoffText(handoffText);
-      setValidation(result);
-    }
-  }, [handoffText]);
+    validateWithAPI(handoffText);
+  }, [handoffText, validateWithAPI]);
 
   const formatTime = (seconds) => {
     const mins = Math.floor(seconds / 60);
@@ -38,27 +65,49 @@ const HandoffSession = ({ session, onComplete }) => {
 
   const handleLoadSample = () => {
     setHandoffText(sampleHandoffText);
-    toast({
-      title: "Sample loaded",
-      description: "Sample handoff text loaded for demonstration"
-    });
+    toast.success('Sample handoff text loaded');
   };
 
-  const handleCompleteHandoff = () => {
-    if (validation.isComplete) {
-      toast({
-        title: "Handoff Complete",
-        description: "All required items validated successfully"
+  const handleCompleteHandoff = async () => {
+    if (!handoffText.trim()) {
+      toast.error('Please enter handoff information');
+      return;
+    }
+
+    if (!validation.is_complete) {
+      toast.error(
+        `Handoff incomplete: ${validation.missing_items.length} required items missing`,
+        {
+          description: 'Please address all missing items before completing'
+        }
+      );
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      await handoffAPI.create({
+        patient_id: 'PT-' + Math.floor(Math.random() * 10000),
+        patient_name: 'Patient Name',
+        nurse_from: user.name,
+        nurse_to: 'Next Shift Nurse',
+        handoff_text: handoffText,
+        duration_seconds: elapsedTime,
+        start_time: session.startTime.toISOString()
       });
+
+      toast.success('Handoff completed successfully', {
+        description: 'All required items validated and saved'
+      });
+
       setTimeout(() => {
         onComplete();
       }, 1500);
-    } else {
-      toast({
-        title: "Handoff Incomplete",
-        description: `${validation.missingItems.length} required items are missing`,
-        variant: "destructive"
-      });
+    } catch (err) {
+      console.error('Save error:', err);
+      toast.error('Failed to save handoff. Please try again.');
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -101,6 +150,11 @@ const HandoffSession = ({ session, onComplete }) => {
             <button className="btn-secondary" onClick={handleLoadSample}>
               Load Sample Text
             </button>
+            {isValidating && (
+              <span style={{ fontSize: '0.875rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                Validating with AI...
+              </span>
+            )}
           </div>
         </div>
 
@@ -108,7 +162,7 @@ const HandoffSession = ({ session, onComplete }) => {
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
             <span className="body-small" style={{ fontWeight: 500 }}>Handoff Completeness</span>
-            <span style={{ fontFamily: 'SF Mono, monospace', fontSize: '1.25rem', fontWeight: 600, color: validation.completeness === 100 ? 'var(--accent-green-200)' : 'var(--text-primary)' }}>
+            <span style={{ fontFamily: 'SF Mono, monospace', fontSize: '1.25rem', fontWeight: 600, color: validation.completeness === 100 ? '#4ade80' : 'var(--text-primary)' }}>
               {validation.completeness}%
             </span>
           </div>
@@ -120,6 +174,11 @@ const HandoffSession = ({ session, onComplete }) => {
               transition: 'width 0.3s ease'
             }} />
           </div>
+          {validation.ai_analysis && (
+            <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.75rem', fontStyle: 'italic' }}>
+              {validation.ai_analysis}
+            </p>
+          )}
         </div>
       </div>
 
@@ -135,8 +194,8 @@ const HandoffSession = ({ session, onComplete }) => {
                   {category}
                 </div>
                 {sbarChecklist.filter(item => item.category === category).map(item => {
-                  const isChecked = validation.checkedItems.includes(item.id);
-                  const isMissing = validation.missingItems.find(mi => mi.id === item.id);
+                  const isChecked = validation.checked_items?.includes(item.id);
+                  const isMissing = validation.missing_items?.find(mi => mi.id === item.id);
                   
                   return (
                     <div key={item.id} style={{
@@ -170,7 +229,7 @@ const HandoffSession = ({ session, onComplete }) => {
           </div>
 
           {/* Missing Items Alert */}
-          {validation.missingItems.length > 0 && handoffText.trim() && (
+          {validation.missing_items && validation.missing_items.length > 0 && handoffText.trim() && (
             <div style={{
               background: 'var(--accent-pink-200)',
               borderRadius: '0.5rem',
@@ -182,7 +241,7 @@ const HandoffSession = ({ session, onComplete }) => {
                 <span style={{ fontWeight: 600, fontSize: '0.875rem' }}>Missing Required Items</span>
               </div>
               <ul style={{ margin: '0.5rem 0 0 1.5rem', fontSize: '0.875rem', lineHeight: 1.6 }}>
-                {validation.missingItems.map(item => (
+                {validation.missing_items.map(item => (
                   <li key={item.id}>{item.label}</li>
                 ))}
               </ul>
@@ -193,11 +252,11 @@ const HandoffSession = ({ session, onComplete }) => {
           <button 
             className="btn-primary" 
             onClick={handleCompleteHandoff}
-            disabled={!handoffText.trim()}
+            disabled={!handoffText.trim() || isSaving}
             style={{ 
               width: '100%',
-              opacity: !handoffText.trim() ? 0.5 : 1,
-              cursor: !handoffText.trim() ? 'not-allowed' : 'pointer',
+              opacity: (!handoffText.trim() || isSaving) ? 0.5 : 1,
+              cursor: (!handoffText.trim() || isSaving) ? 'not-allowed' : 'pointer',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -205,12 +264,25 @@ const HandoffSession = ({ session, onComplete }) => {
             }}
           >
             <Save size={18} />
-            {validation.isComplete ? 'Complete Handoff' : 'Review & Complete'}
+            {isSaving ? 'Saving...' : validation.is_complete ? 'Complete Handoff' : 'Review & Complete'}
           </button>
         </div>
       </div>
     </div>
   );
 };
+
+// Debounce utility
+function debounce(func, wait) {
+  let timeout;
+  return function executedFunction(...args) {
+    const later = () => {
+      clearTimeout(timeout);
+      func(...args);
+    };
+    clearTimeout(timeout);
+    timeout = setTimeout(later, wait);
+  };
+}
 
 export default HandoffSession;
