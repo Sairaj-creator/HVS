@@ -38,10 +38,19 @@ api_router.include_router(handoffs.router, prefix="/handoffs", tags=["Handoffs"]
 # Include the router in the main app
 app.include_router(api_router)
 
+# CORS configuration: require explicit origins when using credentials
+_cors_env = os.environ.get('CORS_ORIGINS', '')
+_default_origins = [
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'https://localhost:3000',
+]
+_origins = [o.strip() for o in _cors_env.split(',') if o.strip()] or _default_origins
+
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_origins=_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )

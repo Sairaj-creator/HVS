@@ -1,8 +1,16 @@
-from emergentintegrations.llm.chat import LlmChat, UserMessage
 import os
 import json
 from typing import Dict, Any
 from models.handoff import ValidationResult, ChecklistItem
+
+# Optional import for Emergent LLM integrations. Fall back gracefully if unavailable.
+try:
+    from emergentintegrations.llm.chat import LlmChat, UserMessage  # type: ignore
+    _EMERGENT_AVAILABLE = True
+except Exception:
+    LlmChat = None  # type: ignore
+    UserMessage = None  # type: ignore
+    _EMERGENT_AVAILABLE = False
 
 # SBAR Checklist
 SBAR_CHECKLIST = [
@@ -22,13 +30,16 @@ SBAR_CHECKLIST = [
 
 class AIValidator:
     def __init__(self):
+        # Allow running without the LLM key or library by using a robust fallback
         self.api_key = os.environ.get('EMERGENT_LLM_KEY')
-        if not self.api_key:
-            raise ValueError("EMERGENT_LLM_KEY not found in environment variables")
+        self.can_use_llm = bool(self.api_key) and _EMERGENT_AVAILABLE
     
     async def validate_handoff(self, handoff_text: str) -> ValidationResult:
-        """Validate handoff text using OpenAI GPT-5"""
-        
+        """Validate handoff text using OpenAI GPT-5 when available; fallback otherwise"""
+        # If LLM integration is unavailable, use the deterministic keyword-based fallback
+        if not self.can_use_llm:
+            return self._fallback_validation(handoff_text)
+
         system_message = """You are a clinical handoff validation assistant following SBAR protocol.
 Analyze the provided handoff text and identify which required items are present.
 
@@ -49,46 +60,49 @@ Be thorough but concise. If code status or pain score is not explicitly mentione
         
         try:
             # Initialize LLM chat
-            chat = LlmChat(
+            chat = LlmChat(  # type: ignore[arg-type]
                 api_key=self.api_key,
                 session_id=f"validation-{id(handoff_text)}",
                 system_message=system_message
             ).with_model("openai", "gpt-5")
-            
+
             # Create user message
             user_message = UserMessage(
                 text=f"Analyze this handoff:\n\n{handoff_text}"
             )
-            
+
             # Get AI response
             response = await chat.send_message(user_message)
-            
+
             # Parse response
             response_text = response.strip()
-            
+
             # Remove markdown code blocks if present
             if response_text.startswith('```'):
                 lines = response_text.split('\n')
                 response_text = '\n'.join(lines[1:-1]) if len(lines) > 2 else response_text
-            
+
             response_text = response_text.strip()
             if response_text.startswith('json'):
                 response_text = response_text[4:].strip()
-            
+
             result = json.loads(response_text)
-            
+
             # Build missing items with full details
             missing_items = []
             for item_id in result.get('missing_items', []):
                 item_data = next((item for item in SBAR_CHECKLIST if item['id'] == item_id), None)
                 if item_data:
                     missing_items.append(ChecklistItem(**item_data))
-            
-            # Calculate completeness
+
+            # Calculate completeness (required items only)
             required_items = [item for item in SBAR_CHECKLIST if item['required']]
-            checked_count = len([item for item in result.get('checked_items', []) if any(r['id'] == item for r in required_items)])
+            checked_count = len([
+                item for item in result.get('checked_items', [])
+                if any(r['id'] == item for r in required_items)
+            ])
             completeness = round((checked_count / len(required_items)) * 100) if required_items else 0
-            
+
             return ValidationResult(
                 checked_items=result.get('checked_items', []),
                 missing_items=missing_items,
@@ -96,10 +110,10 @@ Be thorough but concise. If code status or pain score is not explicitly mentione
                 is_complete=len(missing_items) == 0,
                 ai_analysis=result.get('ai_analysis', 'Validation completed')
             )
-            
+
         except json.JSONDecodeError as e:
             # Fallback to basic validation if AI fails
-            print(f"JSON decode error: {e}. Response: {response_text}")
+            print(f"JSON decode error: {e}.")
             return self._fallback_validation(handoff_text)
         except Exception as e:
             print(f"AI validation error: {e}")
@@ -131,12 +145,15 @@ Be thorough but concise. If code status or pain score is not explicitly mentione
         
         required_items = [item for item in SBAR_CHECKLIST if item['required']]
         missing_items = [
-            ChecklistItem(**item) 
-            for item in required_items 
+            ChecklistItem(**item)
+            for item in required_items
             if item['id'] not in checked_items
         ]
-        
-        completeness = round((len(checked_items) / len(required_items)) * 100) if required_items else 0
+
+        # Only count required items towards completeness
+        required_ids = {item['id'] for item in required_items}
+        checked_required = sum(1 for cid in checked_items if cid in required_ids)
+        completeness = round((checked_required / len(required_items)) * 100) if required_items else 0
         
         return ValidationResult(
             checked_items=checked_items,
